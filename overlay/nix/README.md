@@ -404,3 +404,5 @@ histories are unrelated; each of those exits non-zero without touching anything.
 The sync workflow was exercised end to end: a moved overlay branch lands on
 `main` as a single fast-forward commit, and nothing is pushed when the build
 fails.
+
+The branch model was proven against upstream `BaaRai/ARTEX@7bfe3fa`.
