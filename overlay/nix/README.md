@@ -401,4 +401,6 @@ histories are unrelated; each of those exits non-zero without touching anything.
 
 ## Verified
 
-The sync workflow was exercised end to end: a moved overlay branch lands on `main` as a single fast-forward commit.
+The sync workflow was exercised end to end: a moved overlay branch lands on
+`main` as a single fast-forward commit, and nothing is pushed when the build
+fails.
