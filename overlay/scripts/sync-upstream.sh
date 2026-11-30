@@ -247,11 +247,10 @@ if [ "$dry_run" -eq 1 ]; then
 fi
 
 # ── Build the commit ────────────────────────────────────────────────────────
-# History is linear and shared with upstream: the result is always a single
-# commit whose parent is upstream's tip (or upstream's tip itself when our
-# overlay adds nothing). That keeps `git push` fast-forward and, above all,
-# keeps upstream's commits in our history so the next sync is a plain "is our
-# result tree already this?" check instead of guesswork.
+# History follows upstream: the result is one commit whose parent is upstream's
+# tip — or upstream's tip itself when the overlay adds no file. That keeps
+# `git push` a fast-forward and, above all, keeps every upstream commit in our
+# history, so the next sync is one comparison instead of guesswork.
 if ! git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; then
   # Only *non-sync* commits are real local work; our own "sync:" commits are
   # expected to be replaced by the next sync and are not worth a warning.
@@ -264,7 +263,6 @@ if ! git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; th
     warn "see nix/README.md)"
   fi
 fi
-parent=$upstream_sha
 
 on_target=0
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$local_branch" ] && on_target=1
@@ -275,16 +273,26 @@ if [ "$new_tree" = "$(git rev-parse "$head_before^{tree}")" ] &&
   exit 0
 fi
 
+# Keep our previous sync commit as parent whenever it is already built on
+# upstream's tip: extending it is a fast-forward push, replacing it is a force
+# push. Both yield the same tree; only the first leaves a usable history when
+# the branch is shared (CI on main, a local main).
+if git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; then
+  parent=$head_before
+else
+  parent=$upstream_sha
+fi
+
 if [ "$new_tree" = "$(git rev-parse "$upstream_sha^{tree}")" ]; then
-  new_commit=$parent
-  info "result is exactly upstream ${upstream_sha:0:12} (overlay differs in no path)"
+  new_commit=$upstream_sha
+  info "result is exactly upstream ${upstream_sha:0:12} (the overlay differs in no path)"
 else
   msg=$(printf 'sync: upstream %s + nix overlay %s\n\nupstream: %s\noverlay:  %s\n\nfiles: %s\n' \
     "${upstream_sha:0:12}" "${overlay_sha:0:12}" \
     "$(git log -1 --format='%s' "$upstream_sha")" "$(git log -1 --format='%s' "$overlay_sha")" \
     "$(printf '%s ' "${overlay_paths[@]#*:}")")
   new_commit=$(git commit-tree "$new_tree" -p "$parent" -m "$msg")
-  info "result: ${new_commit:0:12} (upstream ${upstream_sha:0:12} + overlay)"
+  info "result: ${new_commit:0:12} on top of ${parent:0:12}"
 fi
 
 # Apply it in place, verify, and restore on failure. HEAD is only "wrong" for
@@ -328,8 +336,4 @@ if [ "$on_target" -eq 0 ]; then
   warn "branch '$local_branch' updated to ${new_commit:0:12}; HEAD stayed on $(git rev-parse --abbrev-ref HEAD)"
 fi
 
-if [ "$drifted" -eq 1 ]; then
-  ok "synced: upstream ${upstream_sha:0:12} + overlay ${overlay_sha:0:12} -> ${new_commit:0:12}"
-else
-  ok "already in sync with upstream ${upstream_sha:0:12}"
-fi
+ok "synced: upstream ${upstream_sha:0:12} + overlay ${overlay_sha:0:12} -> ${new_commit:0:12}"
