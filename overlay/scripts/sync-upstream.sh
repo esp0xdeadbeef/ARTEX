@@ -101,11 +101,27 @@ die() {
 git rev-parse --git-dir >/dev/null 2>&1 || die "not a git checkout"
 
 # ── Refuse to run over in-progress work ─────────────────────────────────────
-# Only staged/unstaged *modifications* block the sync. Untracked files are
-# ignored (they are never part of a sync result) — including the bootstrap copy
-# of this script that the CI job materialises into `overlay/`.
-[ -z "$(git status --porcelain --untracked-files=no)" ] ||
-  die "working tree has uncommitted changes; commit or stash them first (nothing was changed)"
+# Untracked files never matter (they cannot be part of a sync result). Modified
+# files do — except the ones this fork owns: their content comes from the
+# overlay branch anyway, so a local edit of e.g. scripts/sync-upstream.sh is
+# replaced by the overlay's version rather than blocking every sync. An edit of
+# an *upstream* file is real work: stop, it would be discarded.
+untracked_safe_changes=""
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  owned=0
+  for mapping in "${overlay_paths[@]}"; do
+    [ "$path" = "${mapping#*:}" ] && { owned=1; break; }
+  done
+  if [ "$owned" -eq 1 ]; then
+    untracked_safe_changes+=" $path"
+  else
+    die "working tree has uncommitted changes in $path; commit or stash them first
+       (a sync result is upstream's tree, so this change would be discarded — nothing was changed)"
+  fi
+done < <(git status --porcelain --untracked-files=no | awk '{print $2}')
+[ -z "$untracked_safe_changes" ] ||
+  warn "ignoring local edits of overlay-owned files:$untracked_safe_changes (replaced by the overlay branch)"
 if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ] || [ -f .git/MERGE_HEAD ]; then
   die "a rebase/merge is in progress; finish it first (nothing was changed)"
 fi
@@ -169,8 +185,11 @@ while IFS= read -r path; do
   done
   undelivered+="  $path"$'\n'
 done < <(git ls-tree -r --name-only "$overlay_sha" -- overlay)
-[ -z "$undelivered" ] || die "these files exist on '$overlay_branch' but no mapping in this script would
-       place them in the result tree (nothing was changed):"$'\n'"$undelivered"
+if [ -n "$undelivered" ]; then
+  die "these files exist on '$overlay_branch' but no mapping in this script would
+       place them in the result tree (nothing was changed):
+$undelivered"
+fi
 
 GIT_INDEX_FILE="$tmp/index"
 export GIT_INDEX_FILE

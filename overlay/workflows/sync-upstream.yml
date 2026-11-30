@@ -95,6 +95,21 @@ jobs:
           scripts/sync-upstream.sh --help >/dev/null
           echo "running $(git rev-parse --short "origin/${OVERLAY_BRANCH}") of the sync script"
 
+      - name: Check the checkout is clean outside the overlay paths
+        # main is *generated*: the workflow rewrites scripts/sync-upstream.sh
+        # from the overlay before syncing, so that file is expected to differ.
+        # Anything else that differs means a human edited a generated tree, and
+        # a sync would quietly discard it — stop and say so instead.
+        run: |
+          owned='^(flake\.nix|flake\.lock|nix/|\.github/workflows/(sync-upstream|update-flake-lock)\.yml$|scripts/sync-upstream\.sh$)'
+          dirty=$(git status --porcelain --untracked-files=no | awk '{print $2}' | grep -Ev "$owned" || true)
+          if [ -n "$dirty" ]; then
+            echo "::error::these files differ from the last sync and are not ours to change:"
+            printf '%s\n' "$dirty" | sed 's/^/::error::  /' 
+            echo "::error::main is generated from upstream + nix-overlay; change ${OVERLAY_BRANCH} instead."
+            exit 1
+          fi
+
       - name: Sync (re-apply the overlay on top of upstream)
         id: sync
         # --no-verify only skips the script's own nix calls; the steps below run
