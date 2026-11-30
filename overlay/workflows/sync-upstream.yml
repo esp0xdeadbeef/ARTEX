@@ -1,0 +1,129 @@
+name: sync-upstream
+
+# Keeps this fork equal to upstream ARTEX `main` plus our Nix packaging.
+#
+# Result of every run: `tree == upstream/main + overlay/` (flake.nix,
+# flake.lock, nix/, the flake CI workflow, scripts/sync-upstream.sh). Files we
+# do not own are upstream's — no local drift, no merge commits.
+#
+# The branch `nix-overlay` in this repository is the only place our own Nix
+# changes are made. Nothing else in this repo is editable: edit the overlay
+# branch instead, or the change is gone at the next sync.
+#
+# Failing loudly is the point: a sync that cannot fetch upstream, cannot
+# re-apply the overlay, or whose tree does not pass `nix build`/`nix flake
+# check` turns the job red and pushes nothing.
+
+on:
+  schedule:
+    # Hourly: follow upstream within the hour.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      require_change:
+        description: "Fail unless upstream actually moved (proves the pipeline works)"
+        type: boolean
+        default: false
+  push:
+    branches: [main, nix-overlay]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: BaaRai/ARTEX
+  UPSTREAM_BRANCH: main
+  SYNC_BRANCH: main
+  OVERLAY_BRANCH: nix-overlay
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history, our remote only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SYNC_BRANCH }}
+          fetch-depth: 0
+
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Fetch upstream
+        run: |
+          # https, not ssh: the runner has no deploy key for the upstream repo.
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --prune --no-tags upstream "+refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}" \
+            || { echo "::error::could not fetch ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}"; exit 1; }
+          git fetch --prune origin "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}" \
+            || { echo "::error::overlay branch ${OVERLAY_BRANCH} missing on origin"; exit 1; }
+          echo "upstream: $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}") $(git log -1 --format=%s "upstream/${UPSTREAM_BRANCH}")"
+          echo "overlay:  $(git rev-parse --short "origin/${OVERLAY_BRANCH}") $(git log -1 --format=%s "origin/${OVERLAY_BRANCH}")"
+
+      - name: Materialise the script from the overlay branch
+        # The sync script is owned by the overlay (that is how it gets updated
+        # without touching main by hand). On a fresh clone main may not have it
+        # yet — or may have an older copy — so always run the overlay's version.
+        # Read via `git show`: checking it out would leave an untracked
+        # `overlay/` directory behind.
+        run: |
+          git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh" > scripts/sync-upstream.sh
+          chmod 0755 scripts/sync-upstream.sh
+          echo "running $(git rev-parse --short "origin/${OVERLAY_BRANCH}") of the sync script"
+
+      - name: Sync (re-apply the overlay on top of upstream)
+        id: sync
+        # --no-verify only skips the script's own nix calls; the steps below run
+        # them explicitly, so the logs separate "sync" from "build".
+        run: |
+          was=$(git rev-parse HEAD)
+          scripts/sync-upstream.sh --no-verify
+          now=$(git rev-parse HEAD)
+          {
+            echo "changed=$([ "$was" = "$now" ] && echo 0 || echo 1)"
+            echo "head=$now"
+            echo "upstream=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$was" = "$now" ]; then
+            echo "already in sync with upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          else
+            git log --oneline -2
+            git diff --name-status "$was" HEAD
+          fi
+
+      - name: Verify the flake evaluates
+        run: nix flake check --no-build -L
+
+      - name: Verify the tree builds (Go + web)
+        # This is the check that catches a stale nix/vendorHash or
+        # nix/npm-deps.hash after an upstream dependency bump.
+        run: |
+          if ! nix build --no-link -L .#artex .#web 2>&1 | tee /tmp/build.log; then
+            echo "::error::the synced tree does not build — refusing to push it."
+            echo "::error::if the log shows 'hash mismatch in fixed-output derivation',"
+            echo "::error::refresh nix/vendorHash and/or nix/npm-deps.hash on the ${OVERLAY_BRANCH} branch."
+            grep -E "got: *sha256-" /tmp/build.log | sed 's/^ */::error::/'
+            exit 1
+          fi
+
+      - name: Require a real change (manual run)
+        if: inputs.require_change == 'true' && steps.sync.outputs.changed == '0'
+        run: |
+          echo "::error::no change detected: the fork is already at upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          exit 1
+
+      - name: Push
+        if: steps.sync.outputs.changed == '1'
+        run: |
+          # History is linear and shared with upstream, so this is a
+          # fast-forward push of one commit.
+          git push origin "HEAD:refs/heads/${SYNC_BRANCH}" \
+            || { echo "::error::push rejected — someone else updated ${SYNC_BRANCH}; the next run will pick it up"; exit 1; }
