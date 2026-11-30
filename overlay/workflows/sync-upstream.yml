@@ -82,8 +82,9 @@ jobs:
         # The sync script is owned by the overlay (that is how it gets updated
         # without touching main by hand). On a fresh clone main may not have it
         # yet — or may have an older copy — so always run the overlay's version.
-        # Read via `git show`: checking it out would leave an untracked
-        # `overlay/` directory behind.
+        # Read via `git show` into the working tree, not `git checkout`: the
+        # latter leaves an untracked `overlay/` directory behind, which the
+        # next step (correctly) treats as an untracked file, not as changes.
         run: |
           # Into a temp file first: a failed `git show` must not truncate the
           # script that a later step would silently run half of.
@@ -91,7 +92,7 @@ jobs:
             { echo "::error::could not read overlay/scripts/sync-upstream.sh from ${OVERLAY_BRANCH}"; exit 1; }
           printf '%s\n' "$out" > scripts/sync-upstream.sh
           chmod 0755 scripts/sync-upstream.sh
-          bash -n scripts/sync-upstream.sh
+          scripts/sync-upstream.sh --help >/dev/null
           echo "running $(git rev-parse --short "origin/${OVERLAY_BRANCH}") of the sync script"
 
       - name: Sync (re-apply the overlay on top of upstream)
