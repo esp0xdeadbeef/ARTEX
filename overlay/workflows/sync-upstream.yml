@@ -154,7 +154,26 @@ jobs:
       - name: Push
         if: steps.sync.outputs.changed == '1'
         run: |
-          # History is linear and shared with upstream, so this is a
-          # fast-forward push of one commit.
-          git push origin "HEAD:refs/heads/${SYNC_BRANCH}" \
-            || { echo "::error::push rejected — someone else updated ${SYNC_BRANCH}; the next run will pick it up"; exit 1; }
+          # The result is one commit on upstream's tip, so this is a
+          # fast-forward of main — unless main moved while this job ran. Then
+          # redo the sync once against the new main instead of failing the run.
+          if git push origin "HEAD:refs/heads/${SYNC_BRANCH}"; then
+            echo "pushed $(git rev-parse --short HEAD) to ${SYNC_BRANCH}"
+            exit 0
+          fi
+          echo "::warning::push rejected; re-syncing against the current ${SYNC_BRANCH}"
+          git fetch origin "+refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}"
+          git reset --hard "origin/${SYNC_BRANCH}"
+          git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh" > scripts/sync-upstream.sh
+          chmod 0755 scripts/sync-upstream.sh
+          if scripts/sync-upstream.sh --dry-run | grep -q 'already in sync'; then
+            echo "already up to date after refetch"
+            exit 0
+          fi
+          scripts/sync-upstream.sh --no-verify
+          nix build --no-link -L .#artex .#web
+          git push origin "HEAD:refs/heads/${SYNC_BRANCH}" || {
+            echo "::error::push rejected twice — ${SYNC_BRANCH} is being updated concurrently"
+            exit 1
+          }
+          echo "pushed $(git rev-parse --short HEAD) to ${SYNC_BRANCH} after re-sync"
