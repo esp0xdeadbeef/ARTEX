@@ -159,7 +159,7 @@ done
   die "overlay branch '$overlay_branch' is incomplete — it must contain the whole of overlay/ (nothing was changed)"
 
 # A file added to overlay/ without a mapping here would be dropped silently.
-declared_src=("overlay/README.md") # documentation living on the overlay branch only
+declared_src=("overlay/README.md" "overlay/CHANGELOG-overlay.md") # docs living on the overlay branch only
 for mapping in "${overlay_paths[@]}"; do declared_src+=("${mapping%%:*}"); done
 undelivered=""
 while IFS= read -r path; do
