@@ -273,15 +273,13 @@ if [ "$new_tree" = "$(git rev-parse "$head_before^{tree}")" ] &&
   exit 0
 fi
 
-# Keep our previous sync commit as parent whenever it is already built on
-# upstream's tip: extending it is a fast-forward push, replacing it is a force
-# push. Both yield the same tree; only the first leaves a usable history when
-# the branch is shared (CI on main, a local main).
-if git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; then
-  parent=$head_before
-else
-  parent=$upstream_sha
-fi
+# Parent selection, deliberately back to upstream's tip: the runner checks out
+# main *as of this run*, derives the new tree from it, and pushes a
+# fast-forward — so main is ours alone for the run. Reusing our previous sync
+# commit as parent produced the same tree but a fast-forward-looking push of a
+# branch that was behind the remote, which GitHub rejects. Upstream's tip is
+# also the invariant that keeps the fork's history upstream's history.
+parent=$upstream_sha
 
 if [ "$new_tree" = "$(git rev-parse "$upstream_sha^{tree}")" ]; then
   new_commit=$upstream_sha
@@ -292,7 +290,7 @@ else
     "$(git log -1 --format='%s' "$upstream_sha")" "$(git log -1 --format='%s' "$overlay_sha")" \
     "$(printf '%s ' "${overlay_paths[@]#*:}")")
   # commit-tree needs an identity; a CI runner has none configured. Set one
-  # explicitly so the result is the same commit on every machine.
+  # explicitly so the same tree and message give the same commit everywhere.
   new_commit=$(
     GIT_AUTHOR_NAME="${ARTEX_SYNC_AUTHOR_NAME:-artex sync}" \
       GIT_AUTHOR_EMAIL="${ARTEX_SYNC_AUTHOR_EMAIL:-sync@artex.invalid}" \
