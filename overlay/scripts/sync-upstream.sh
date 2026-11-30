@@ -291,7 +291,15 @@ else
     "${upstream_sha:0:12}" "${overlay_sha:0:12}" \
     "$(git log -1 --format='%s' "$upstream_sha")" "$(git log -1 --format='%s' "$overlay_sha")" \
     "$(printf '%s ' "${overlay_paths[@]#*:}")")
-  new_commit=$(git commit-tree "$new_tree" -p "$parent" -m "$msg")
+  # commit-tree needs an identity; a CI runner has none configured. Set one
+  # explicitly so the result is the same commit on every machine.
+  new_commit=$(
+    GIT_AUTHOR_NAME="${ARTEX_SYNC_AUTHOR_NAME:-artex sync}" \
+      GIT_AUTHOR_EMAIL="${ARTEX_SYNC_AUTHOR_EMAIL:-sync@artex.invalid}" \
+      GIT_COMMITTER_NAME="${ARTEX_SYNC_AUTHOR_NAME:-artex sync}" \
+      GIT_COMMITTER_EMAIL="${ARTEX_SYNC_AUTHOR_EMAIL:-sync@artex.invalid}" \
+      git commit-tree "$new_tree" -p "$parent" -m "$msg"
+  )
   info "result: ${new_commit:0:12} on top of ${parent:0:12}"
 fi
 
