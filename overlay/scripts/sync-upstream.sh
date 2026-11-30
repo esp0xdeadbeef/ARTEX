@@ -273,13 +273,21 @@ if [ "$new_tree" = "$(git rev-parse "$head_before^{tree}")" ] &&
   exit 0
 fi
 
-# Parent selection, deliberately back to upstream's tip: the runner checks out
-# main *as of this run*, derives the new tree from it, and pushes a
-# fast-forward — so main is ours alone for the run. Reusing our previous sync
-# commit as parent produced the same tree but a fast-forward-looking push of a
-# branch that was behind the remote, which GitHub rejects. Upstream's tip is
-# also the invariant that keeps the fork's history upstream's history.
-parent=$upstream_sha
+# Parent selection. Two cases, and only two:
+#
+#   1. Our branch already contains upstream's tip (the normal case: it holds a
+#      previous "sync:" commit). The result is one commit *on top of it*, so
+#      the push is a fast-forward — GitHub rejects anything else.
+#   2. It does not (first sync, or upstream rewrote history). The result is one
+#      commit on upstream's tip, so the fork keeps upstream's history and the
+#      push needs a force — the script never forces; that case is a human
+#      decision and it says so.
+parent=$head_before
+if ! git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; then
+  parent=$upstream_sha
+  warn "our history does not contain upstream ${upstream_sha:0:12}: the result replaces
+       $local_branch with a commit on upstream's tip (push will need --force-with-lease)"
+fi
 
 if [ "$new_tree" = "$(git rev-parse "$upstream_sha^{tree}")" ]; then
   new_commit=$upstream_sha
