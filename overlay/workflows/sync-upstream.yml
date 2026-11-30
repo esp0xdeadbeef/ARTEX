@@ -25,6 +25,9 @@ on:
         type: boolean
         default: false
   push:
+    # A push to nix-overlay ships the version of this file *before* the push,
+    # so the loop relies on the hourly schedule; main only needs the push
+    # trigger while the workflow itself is being rolled out.
     branches: [main, nix-overlay]
 
 permissions:
@@ -63,10 +66,17 @@ jobs:
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
           git fetch --prune --no-tags upstream "+refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}" \
             || { echo "::error::could not fetch ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}"; exit 1; }
-          git fetch --prune origin "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}" \
-            || { echo "::error::overlay branch ${OVERLAY_BRANCH} missing on origin"; exit 1; }
           echo "upstream: $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}") $(git log -1 --format=%s "upstream/${UPSTREAM_BRANCH}")"
           echo "overlay:  $(git rev-parse --short "origin/${OVERLAY_BRANCH}") $(git log -1 --format=%s "origin/${OVERLAY_BRANCH}")"
+
+      - name: Fetch the overlay branch
+        # Its own step, and before anything that reads it: the checkout leaves
+        # only the ref it was told to check out, so `origin/${OVERLAY_BRANCH}`
+        # does not exist yet and every `git show` of it would fail.
+        run: |
+          git fetch --prune --no-tags origin \
+            "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}" \
+            || { echo "::error::overlay branch ${OVERLAY_BRANCH} missing on origin"; exit 1; }
 
       - name: Materialise the script from the overlay branch
         # The sync script is owned by the overlay (that is how it gets updated
@@ -75,8 +85,13 @@ jobs:
         # Read via `git show`: checking it out would leave an untracked
         # `overlay/` directory behind.
         run: |
-          git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh" > scripts/sync-upstream.sh
+          # Into a temp file first: a failed `git show` must not truncate the
+          # script that a later step would silently run half of.
+          out=$(git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh") ||
+            { echo "::error::could not read overlay/scripts/sync-upstream.sh from ${OVERLAY_BRANCH}"; exit 1; }
+          printf '%s\n' "$out" > scripts/sync-upstream.sh
           chmod 0755 scripts/sync-upstream.sh
+          bash -n scripts/sync-upstream.sh
           echo "running $(git rev-parse --short "origin/${OVERLAY_BRANCH}") of the sync script"
 
       - name: Sync (re-apply the overlay on top of upstream)
