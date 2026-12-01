@@ -21,9 +21,9 @@ on:
     # 05:23 lands a fresh main before the day starts. A no-op run costs ~2.5 min
     # (nix + Go toolchain fetch), which is worth ~once a day, not 24 times.
     #
-    # Freshness does not depend on this: the push trigger below is the real
-    # loop (change nix-overlay -> sync now), and workflow_dispatch is there
-    # when you want it immediately.
+    # This schedule is the only automatic trigger. After changing the overlay,
+    # run the workflow by hand (`workflow_dispatch`) if you want it in `main`
+    # before the next 05:23.
     - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
@@ -31,11 +31,14 @@ on:
         description: "Fail unless the sync pushed something (proves the loop, for a manual run)"
         type: boolean
         default: false
-  push:
-    branches: [nix-overlay]
-  # Not `main`: the bot's own pushes would retrigger the job indefinitely.
-  # (A push to nix-overlay runs the version of this file *before* that push,
-  # so the first improvement to this workflow still waits for the schedule.)
+  # Deliberately no `push` trigger. `nix-overlay` is this workflow's own input,
+  # so letting a push there start it would mean "whoever can push the overlay
+  # can write main with contents: write". The overlay is folded in on the
+  # schedule, or manually via workflow_dispatch. `main` cannot trigger it
+  # either: the bot's own commits would retrigger the job indefinitely.
+  #
+  # There is no `pull_request` trigger anywhere here: pull requests are never
+  # executed. Every run is a run on main with the full write token.
 
 permissions:
   contents: write
