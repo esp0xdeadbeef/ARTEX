@@ -387,6 +387,18 @@ belong in `agent/`, `server/`, `web/` … go to `BaaRai/ARTEX` as a pull request
 instead of into this fork. That is the entire point of the split — a fix that
 only lives here is a fix nobody upstream can follow.
 
+### flake.lock updates
+
+`.github/workflows/update-flake-lock.yml` runs monthly (and on demand) and
+updates the lock **on `nix-overlay`**: it bumps `overlay/flake.lock`, refreshes
+`overlay/nix/{vendorHash,npm-deps.hash}` against the new nixpkgs, builds, and
+pushes to `nix-overlay`. The next sync moves that into `main`. It never writes
+`main` and never opens a pull request.
+
+The hash refresh cannot run *in* `overlay/` — the flake is rooted at the repo
+(`src = ./web`, `readDir ./.`), so the workflow assembles main's layout in a
+scratch directory and swaps in the bumped overlay flake.
+
 ### When the sync fails on a hash
 
 The usual failure after an upstream dependency bump is a fixed-output hash
