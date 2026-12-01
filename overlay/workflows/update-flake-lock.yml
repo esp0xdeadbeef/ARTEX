@@ -66,7 +66,9 @@ jobs:
         run: |
           set -euo pipefail
           scratch="$RUNNER_TEMP/artex-flake"
-          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          mkdir -p "$scratch"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" \
+            || { echo "::error::cannot fetch main from origin (needed to assemble the tree)"; exit 1; }
           git archive origin/main | tar -x -C "$scratch"
           rm -rf "$scratch/flake.nix" "$scratch/flake.lock" "$scratch/nix"
           cp -r overlay/flake.nix overlay/flake.lock overlay/nix "$scratch/"
