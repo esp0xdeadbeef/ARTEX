@@ -336,11 +336,10 @@ drifting from it:
 | branch | content |
 | --- | --- |
 | `main` | upstream's tree **plus** our Nix packaging, nothing else. Generated — never edit it by hand. |
-| `nix-overlay` | the only branch with our own changes: `overlay/` (`flake.nix`, `flake.lock`, `nix/`, `.github/workflows/{sync-upstream,update-flake-lock}.yml`, `scripts/sync-upstream.sh`). |
+| `nix-overlay` | the only branch with our own changes: `overlay/` (`flake.nix`, `flake.lock`, `nix/`, the workflows incl. reviewed `ci.yml`/`bot.yml`/`release.yml`, `scripts/sync-upstream.sh`). |
 
 `.github/workflows/sync-upstream.yml` runs daily at 05:23 UTC (the quiet hour
-upstream keeps), immediately on every push to `nix-overlay`, and on demand. It
-does:
+upstream keeps) and on demand — nothing else triggers it. It does:
 
 1. fetch `BaaRai/ARTEX@main` and this repo's `nix-overlay`;
 2. build `tree = upstream tree + overlay/` — a single commit on top of the
@@ -348,6 +347,18 @@ does:
    no commit, so the push stays a fast-forward);
 3. run `nix flake check` and `nix build .#artex .#web`;
 4. push that commit to `main` — **only** if 2 and 3 succeeded.
+
+### Nothing runs on pull requests
+
+No workflow in this repo has a `pull_request` trigger. Every job that runs, runs
+on `main`, with whatever token that job is granted — an unreviewed pull request
+must never be able to execute code here.
+
+That is why `overlay/workflows/` also carries `ci.yml`, `bot.yml` and
+`release.yml`: those are upstream's files, and the fork ships *reviewed copies
+with the `pull_request` trigger removed* instead of letting each sync import
+upstream's version of the trigger config. When upstream changes one of them, copy
+it across deliberately and strip the trigger again.
 
 Any failure (upstream unreachable, an overlay file nobody maps, the flake does
 not evaluate, the build fails) turns the workflow red and pushes nothing, so
@@ -362,7 +373,7 @@ Commit to `nix-overlay`, not to `main`:
 git fetch origin nix-overlay
 git switch nix-overlay
 # edit overlay/flake.nix, overlay/nix/..., commit, push
-git push origin nix-overlay                        # CI folds it into main right away
+git push origin nix-overlay                        # folded into main on the next run
 ```
 
 `overlay/` mirrors the files as they appear in `main`. If you add a file there

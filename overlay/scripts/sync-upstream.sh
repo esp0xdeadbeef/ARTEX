@@ -54,7 +54,7 @@ local_branch=${ARTEX_LOCAL_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}
 #   overlay/flake.nix          -> flake.nix
 #   overlay/flake.lock         -> flake.lock
 #   overlay/nix/               -> nix/
-#   overlay/workflows/*.yml    -> .github/workflows/
+#   overlay/workflows/*.yml    -> .github/workflows/   (incl. upstream's ci/bot/release)
 #   overlay/scripts/*.sh       -> scripts/
 #
 # Adding one means adding it here; a file the overlay carries but this list
@@ -68,6 +68,11 @@ overlay_paths=(
   "overlay/nix:nix"
   "overlay/workflows/update-flake-lock.yml:.github/workflows/update-flake-lock.yml"
   "overlay/workflows/sync-upstream.yml:.github/workflows/sync-upstream.yml"
+  # Upstream's own workflows, copied here so the fork controls their triggers:
+  # this fork never runs `pull_request`. See overlay/workflows/ci.yml.
+  "overlay/workflows/ci.yml:.github/workflows/ci.yml"
+  "overlay/workflows/bot.yml:.github/workflows/bot.yml"
+  "overlay/workflows/release.yml:.github/workflows/release.yml"
   "overlay/scripts/sync-upstream.sh:scripts/sync-upstream.sh"
 )
 
