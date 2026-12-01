@@ -338,11 +338,14 @@ drifting from it:
 | `main` | upstream's tree **plus** our Nix packaging, nothing else. Generated — never edit it by hand. |
 | `nix-overlay` | the only branch with our own changes: `overlay/` (`flake.nix`, `flake.lock`, `nix/`, `.github/workflows/{sync-upstream,update-flake-lock}.yml`, `scripts/sync-upstream.sh`). |
 
-`.github/workflows/sync-upstream.yml` runs hourly (and on demand) and does:
+`.github/workflows/sync-upstream.yml` runs daily at 05:23 UTC (the quiet hour
+upstream keeps), immediately on every push to `nix-overlay`, and on demand. It
+does:
 
 1. fetch `BaaRai/ARTEX@main` and this repo's `nix-overlay`;
-2. build `tree = upstream tree + overlay/` — a single commit on top of upstream,
-   no merge, no cherry-pick, no heuristics (unchanged overlay → no commit);
+2. build `tree = upstream tree + overlay/` — a single commit on top of the
+   previous `main`, no merge, no cherry-pick, no heuristics (unchanged overlay →
+   no commit, so the push stays a fast-forward);
 3. run `nix flake check` and `nix build .#artex .#web`;
 4. push that commit to `main` — **only** if 2 and 3 succeeded.
 
@@ -359,7 +362,7 @@ Commit to `nix-overlay`, not to `main`:
 git fetch origin nix-overlay
 git switch nix-overlay
 # edit overlay/flake.nix, overlay/nix/..., commit, push
-git push origin nix-overlay                        # next CI run folds it into main
+git push origin nix-overlay                        # CI folds it into main right away
 ```
 
 `overlay/` mirrors the files as they appear in `main`. If you add a file there

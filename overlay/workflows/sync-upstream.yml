@@ -16,19 +16,26 @@ name: sync-upstream
 
 on:
   schedule:
-    # Hourly: follow upstream within the hour.
-    - cron: "23 * * * *"
+    # Daily, at the quiet hour: upstream merges ~50 commits/day but almost
+    # nothing between 04:00 and 07:00 UTC (it works on European evenings), so
+    # 05:23 lands a fresh main before the day starts. A no-op run costs ~2.5 min
+    # (nix + Go toolchain fetch), which is worth ~once a day, not 24 times.
+    #
+    # Freshness does not depend on this: the push trigger below is the real
+    # loop (change nix-overlay -> sync now), and workflow_dispatch is there
+    # when you want it immediately.
+    - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
       require_change:
-        description: "Fail unless upstream actually moved (proves the pipeline works)"
+        description: "Fail unless the sync pushed something (proves the loop, for a manual run)"
         type: boolean
         default: false
   push:
-    # A push to nix-overlay ships the version of this file *before* the push,
-    # so the loop relies on the hourly schedule; main only needs the push
-    # trigger while the workflow itself is being rolled out.
-    branches: [main, nix-overlay]
+    branches: [nix-overlay]
+  # Not `main`: the bot's own pushes would retrigger the job indefinitely.
+  # (A push to nix-overlay runs the version of this file *before* that push,
+  # so the first improvement to this workflow still waits for the schedule.)
 
 permissions:
   contents: write
@@ -146,9 +153,12 @@ jobs:
           fi
 
       - name: Require a real change (manual run)
-        if: inputs.require_change == 'true' && steps.sync.outputs.changed == '0'
+        # `inputs.*` is only defined for workflow_dispatch; on a schedule/push
+        # run the expression would be empty, so check the event first.
+        if: github.event_name == 'workflow_dispatch' && inputs.require_change && steps.sync.outputs.changed == '0'
         run: |
-          echo "::error::no change detected: the fork is already at upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          echo "::error::nothing to push: the fork is already at upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          echo "::error::push a change to ${OVERLAY_BRANCH} first, or re-run without 'require_change'"
           exit 1
 
       - name: Push
