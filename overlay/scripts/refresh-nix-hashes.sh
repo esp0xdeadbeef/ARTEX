@@ -22,8 +22,8 @@
 # Usage:
 #   scripts/refresh-nix-hashes.sh             # refresh, print what changed
 #   scripts/refresh-nix-hashes.sh --check     # exit 1 if a hash is stale, change nothing
-#   scripts/refresh-nix-hashes.sh --list      # print "<overlay-path>" lines changed by
-#                                             # the last refresh run
+#   scripts/refresh-nix-hashes.sh --list      # print "<hash-file>:<overlay-path>" for
+#                                             # each hash the last refresh touched
 #
 # `--list` reads the record the last refresh wrote, because by then the hashes it
 # changed are no longer stale and a second refresh would legitimately find
@@ -101,8 +101,12 @@ refresh() {
   printf '\033[36m[*]\033[0m %s: %s -> %s\n' "$file" "$(cat "$file")" "$got" >&2
   printf '%s\n' "$got" >"$file"
   git add -f "$file"
-  changed+=("$overlay_path")
-  printf '%s\n' "$overlay_path" >>"$state_file"
+  changed+=("$file")
+  # Both paths, colon-separated: the caller has to read the new value from the
+  # result tree ($file) and write it to the overlay branch ($overlay_path).
+  # Deduplicated, because round 2 can legitimately refresh the same file again.
+  grep -qxF "$file:$overlay_path" "$state_file" 2>/dev/null ||
+    printf '%s:%s\n' "$file" "$overlay_path" >>"$state_file"
 }
 
 # Two rounds: refreshing one hash re-evaluates the shared flake inputs, which can

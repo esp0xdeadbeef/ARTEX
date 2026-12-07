@@ -432,7 +432,7 @@ To do the same locally (or to check first):
 ```sh
 scripts/refresh-nix-hashes.sh --check   # exit 1 if a hash is stale, changes nothing
 scripts/refresh-nix-hashes.sh           # refresh + stage
-scripts/refresh-nix-hashes.sh --list    # overlay paths the last refresh touched
+scripts/refresh-nix-hashes.sh --list    # "<hash-file>:<overlay-path>" pairs the last refresh touched
 ```
 
 On `nix-overlay` the files live at `overlay/nix/npm-deps.hash`

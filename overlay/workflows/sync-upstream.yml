@@ -173,7 +173,7 @@ jobs:
 
           # One pass: the script rebuilds the fixed-output derivations, writes the
           # `got:` hash over each stale file, and stages it. `--list` afterwards
-          # names the overlay paths that changed so the push step can copy them.
+          # names "<hash-file>:<overlay-path>" pairs for the push step.
           scripts/refresh-nix-hashes.sh
 
           if ! git diff --cached --quiet; then
@@ -216,6 +216,9 @@ jobs:
         # forward if the tree built with it. Without this the next run starts
         # from the same stale overlay and repeats the refresh forever. Done on a
         # worktree of the overlay branch so the synced tree here is left alone.
+        # Each entry is "<hash-file>:<overlay-path>": the new value is read from
+        # the result tree (where the hash lives) and written to the same file on
+        # the overlay branch (where it lives under overlay/).
         if: steps.hashes.outputs.refreshed != ''
         env:
           REFRESHED: ${{ steps.hashes.outputs.refreshed }}
@@ -224,8 +227,16 @@ jobs:
           wt=$(mktemp -d)
           git fetch --no-tags origin "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}"
           git worktree add --detach "$wt" "origin/${OVERLAY_BRANCH}"
-          for f in $REFRESHED; do
-            cp "$GITHUB_WORKSPACE/$f" "$wt/$f"
+          for entry in $REFRESHED; do
+            file=${entry%%:*}
+            overlay_file=${entry#*:}
+            if [ ! -f "$GITHUB_WORKSPACE/$file" ]; then
+              echo "::error::refreshed hash $file is missing from the result tree"
+              exit 1
+            fi
+            mkdir -p "$wt/$(dirname "$overlay_file")"
+            cp "$GITHUB_WORKSPACE/$file" "$wt/$overlay_file"
+            echo "$file -> overlay: $overlay_file"
           done
           (
             cd "$wt"
