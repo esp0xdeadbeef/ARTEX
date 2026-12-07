@@ -347,12 +347,27 @@
             fi
 
             if [ -z "''${ARTEX_PG_DSN:-}" ] && [ -z "''${ARTEX_PG_DSN_FILE:-}" ] && [ "''${ARTEX_AUTO_DB:-0}" != "1" ]; then
-              msg=$(cat <<'MSG'
+              # Quote back the command the user actually ran instead of a fixed
+              # `nix run .#container`, which is wrong when the flake came from
+              # GitHub (`nix run github:owner/ARTEX#container` from $HOME has no
+              # flake.nix and the suggestion would not even start). The flake
+              # ref is not knowable from inside the app, so it is detected: a
+              # local checkout uses `.#container`, anything else the canonical
+              # GitHub ref. ARTEX_SELF overrides it for other refs (a fork, a
+              # pinned tag, a `path:` URL).
+              if [ -n "''${ARTEX_SELF:-}" ]; then
+                self="$ARTEX_SELF"
+              elif [ -f flake.nix ] && grep -q '"ARTEX —' flake.nix 2>/dev/null; then
+                self=".#container"
+              else
+                self="${flakeRepo}#container"
+              fi
+              msg=$(cat <<MSG
             artex: no database configured. ARTEX needs PostgreSQL. Either:
 
-              ARTEX_PG_DSN='postgres://artex:pw@127.0.0.1:5432/artex?sslmode=disable' nix run .#container
-              ARTEX_PG_DSN_FILE=/run/secrets/pg-dsn nix run .#container
-              ARTEX_AUTO_DB=1 nix run .#container     # throwaway PostgreSQL in a container
+              ARTEX_PG_DSN='postgres://artex:pw@127.0.0.1:5432/artex?sslmode=disable' nix run $self
+              ARTEX_PG_DSN_FILE=/run/secrets/pg-dsn nix run $self
+              ARTEX_AUTO_DB=1 nix run $self     # throwaway PostgreSQL in a container
 
             (ARTEX_NETWORK=host lets a container DSN reach a database bound to 127.0.0.1.)
             MSG
@@ -380,6 +395,11 @@
               localhost/artex:latest "''${listen_args[@]}" -data /app/data "$@"
           '';
         };
+
+        # Where this flake lives, for the hints that have to name a runnable
+        # command. The fork is what a user installs from; change the owner if
+        # you vendored it elsewhere (or set ARTEX_SELF at runtime).
+        flakeRepo = "github:esp0xdeadbeef/ARTEX";
 
         # Fingerprint of the image inputs: identical for identical builds, so the
         # runner can compare it against the image label and skip `podman load`.
