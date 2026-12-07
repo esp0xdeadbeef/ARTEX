@@ -74,6 +74,7 @@ overlay_paths=(
   "overlay/workflows/bot.yml:.github/workflows/bot.yml"
   "overlay/workflows/release.yml:.github/workflows/release.yml"
   "overlay/scripts/sync-upstream.sh:scripts/sync-upstream.sh"
+  "overlay/scripts/refresh-nix-hashes.sh:scripts/refresh-nix-hashes.sh"
 )
 
 dry_run=0

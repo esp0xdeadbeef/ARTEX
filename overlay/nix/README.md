@@ -163,9 +163,19 @@ After a dependency bump, rebuild with a dummy hash and copy the `got:` value tha
 the builder prints:
 
 ```sh
+scripts/refresh-nix-hashes.sh --check   # which hash is stale, if any
+scripts/refresh-nix-hashes.sh           # rewrite + stage it (same logic CI runs)
+```
+
+or by hand:
+
+```sh
 echo "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" > nix/vendorHash   # or npm-deps.hash
 nix build .#artex                                                             # prints the new hash
 ```
+
+The sync workflow does this automatically — see *When the sync fails on a hash*
+below for why you normally never have to.
 
 Also bump `go_1_26` in `flake.nix` when `go.mod`'s `go` directive moves on, and
 the `version` fields when upstream releases.
@@ -336,7 +346,7 @@ drifting from it:
 | branch | content |
 | --- | --- |
 | `main` | upstream's tree **plus** our Nix packaging, nothing else. Generated — never edit it by hand. |
-| `nix-overlay` | the only branch with our own changes: `overlay/` (`flake.nix`, `flake.lock`, `nix/`, the workflows incl. reviewed `ci.yml`/`bot.yml`/`release.yml`, `scripts/sync-upstream.sh`). |
+| `nix-overlay` | the only branch with our own changes: `overlay/` (`flake.nix`, `flake.lock`, `nix/`, the workflows incl. reviewed `ci.yml`/`bot.yml`/`release.yml`, `scripts/sync-upstream.sh`, `scripts/refresh-nix-hashes.sh`). |
 
 `.github/workflows/sync-upstream.yml` runs daily at 05:23 UTC (the quiet hour
 upstream keeps) and on demand — nothing else triggers it. It does:
@@ -399,12 +409,34 @@ The hash refresh cannot run *in* `overlay/` — the flake is rooted at the repo
 (`src = ./web`, `readDir ./.`), so the workflow assembles main's layout in a
 scratch directory and swaps in the bumped overlay flake.
 
-### When the sync fails on a hash
+### When the sync hits a hash mismatch (it heals itself)
 
-The usual failure after an upstream dependency bump is a fixed-output hash
-mismatch. The workflow log prints the `got: sha256-…` line for each stale hash;
-put them into `overlay/nix/npm-deps.hash` (`.#web.npmDeps`) and
-`overlay/nix/vendorHash` (`.#artex.goModules`) on `nix-overlay`, push, done.
+A fixed-output hash goes stale whenever upstream bumps `go.sum` or
+`web/package-lock.json`, because this fork builds upstream's tree. That used to
+turn the sync red and wait for a human:
+
+```
+error: hash mismatch in fixed-output derivation '...-npm-deps.drv':
+         specified: sha256-<old>
+             got:   sha256-<new>
+```
+
+The sync workflow now handles it. `scripts/refresh-nix-hashes.sh` re-runs the
+failing build, scrapes that `got:` line, writes it over `nix/vendorHash` /
+`nix/npm-deps.hash`, and stages it; the sync then builds and pushes as usual,
+and the refreshed hash is written back to `nix-overlay` so the next run starts
+clean. No human step, and this failure mode no longer fails the job.
+
+To do the same locally (or to check first):
+
+```sh
+scripts/refresh-nix-hashes.sh --check   # exit 1 if a hash is stale, changes nothing
+scripts/refresh-nix-hashes.sh           # refresh + stage
+scripts/refresh-nix-hashes.sh --list    # overlay paths the last refresh touched
+```
+
+On `nix-overlay` the files live at `overlay/nix/npm-deps.hash`
+(`.#web.npmDeps`) and `overlay/nix/vendorHash` (`.#artex.goModules`).
 
 ### Running the sync locally
 
