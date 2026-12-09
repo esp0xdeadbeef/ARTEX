@@ -110,6 +110,13 @@
           postInstall = ''
             mkdir -p $out/share/artex
             cp -r ${./skills} $out/share/artex/skills
+            # The launcher runs these; both are upstream files under scripts/.
+            mkdir -p $out/share/artex/scripts
+            ${lib.optionalString (builtins.pathExists ./scripts/artex-bootstrap.sh)
+              "cp ${./scripts/artex-bootstrap.sh} $out/share/artex/scripts/artex-bootstrap.sh"}
+            ${lib.optionalString (builtins.pathExists ./reset-password.sh)
+              "cp ${./reset-password.sh} $out/share/artex/scripts/reset-password.sh"}
+            chmod +x $out/share/artex/scripts/*.sh 2>/dev/null || true
             # Optional upstream files: an upstream rename must not break the
             # build here, it should just drop a convenience copy.
             ${lib.optionalString (builtins.pathExists ./config.example.json)
@@ -130,13 +137,43 @@
         };
 
         # Convenience launcher: runs artex with paths that work outside the store.
+        #
+        # On first run it bootstraps what a bare `artex` binary cannot: a private
+        # PostgreSQL, the schema, the single ARTEX login and config.json (see
+        # scripts/artex-bootstrap.sh). Set ARTEX_NO_BOOTSTRAP=1 to skip that and
+        # run against a database you configure yourself.
         artexWrapped = pkgs.writeShellScriptBin "artex" ''
           set -eu
+          state="''${XDG_STATE_HOME:-$HOME/.local/state}/artex"
           : "''${ARTEX_SKILL_DIR:=${artex}/share/artex/skills}"
-          : "''${ARTEX_JWT_KEY_DIR:=''${XDG_STATE_HOME:-$HOME/.local/state}/artex}"
-          : "''${ARTEX_DATA_DIR:=''${XDG_STATE_HOME:-$HOME/.local/state}/artex/data}"
-          export ARTEX_SKILL_DIR ARTEX_JWT_KEY_DIR
+          # Keys and data live under a writable state dir. Never the binary's own
+          # directory: in the Nix store that is read-only, and the key-dir
+          # lockdown fails the start on it.
+          : "''${ARTEX_JWT_KEY_DIR:=$state/keys}"
+          : "''${ARTEX_DATA_DIR:=$state/data}"
+          : "''${ARTEX_CONFIG:=$state/config.json}"
+          export ARTEX_SKILL_DIR ARTEX_JWT_KEY_DIR ARTEX_DATA_DIR ARTEX_CONFIG
           mkdir -p "$ARTEX_JWT_KEY_DIR" "$ARTEX_DATA_DIR"
+
+          # A one-shot bootstrap: no database configured yet and no explicit DSN
+          # means this is a first run. It is a no-op once config.json exists.
+          if [ "''${ARTEX_NO_BOOTSTRAP:-0}" != "1" ] \
+             && [ -z "''${ARTEX_PG_DSN:-}" ] && [ -z "''${ARTEX_PG_HOST:-}" ] \
+             && [ ! -f "$ARTEX_CONFIG" ]; then
+            ARTEX_PG_BINDIR=''${pkgs.postgresql}/bin \
+            PATH=${pkgs.postgresql}/bin:${artex}/bin:$PATH \
+              ${artex}/share/artex/scripts/artex-bootstrap.sh >&2
+          fi
+
+          # Agent processes drop to this unprivileged id, which needs root. Without
+          # root the drop is impossible, and ARTEX refuses to start unisolated
+          # unless told to: say so plainly instead of letting the self-test fail.
+          if [ "$(id -u)" -ne 0 ] && [ -z "''${ARTEX_ALLOW_UNISOLATED:-}" ]; then
+            echo "artex: not running as root, so agent processes cannot be dropped to an unprivileged uid." >&2
+            echo "artex: re-run with 'sudo -E nix run ...' for the isolated default, or set" >&2
+            echo "artex: ARTEX_ALLOW_UNISOLATED=1 to run with the agent sharing your identity." >&2
+          fi
+
           exec ${artex}/bin/artex -data "$ARTEX_DATA_DIR" "$@"
         '';
 
