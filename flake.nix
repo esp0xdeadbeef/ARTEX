@@ -142,6 +142,8 @@
         # PostgreSQL, the schema, the single ARTEX login and config.json (see
         # scripts/artex-bootstrap.sh). Set ARTEX_NO_BOOTSTRAP=1 to skip that and
         # run against a database you configure yourself.
+        postgresBin = "${pkgs.postgresql}/bin";
+        bootstrapScript = "${artex}/share/artex/scripts/artex-bootstrap.sh";
         artexWrapped = pkgs.writeShellScriptBin "artex" ''
           set -eu
           state="''${XDG_STATE_HOME:-$HOME/.local/state}/artex"
@@ -160,9 +162,9 @@
           if [ "''${ARTEX_NO_BOOTSTRAP:-0}" != "1" ] \
              && [ -z "''${ARTEX_PG_DSN:-}" ] && [ -z "''${ARTEX_PG_HOST:-}" ] \
              && [ ! -f "$ARTEX_CONFIG" ]; then
-            ARTEX_PG_BINDIR=''${pkgs.postgresql}/bin \
-            PATH=${pkgs.postgresql}/bin:${artex}/bin:$PATH \
-              ${artex}/share/artex/scripts/artex-bootstrap.sh >&2
+            ARTEX_PG_BINDIR=''${ARTEX_PG_BINDIR:-${postgresBin}} \
+            PATH=${postgresBin}:${artex}/bin:$PATH \
+              ${bootstrapScript} >&2
           fi
 
           # Agent processes drop to this unprivileged id, which needs root. Without
