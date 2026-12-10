@@ -116,6 +116,8 @@
               "cp ${./scripts/artex-bootstrap.sh} $out/share/artex/scripts/artex-bootstrap.sh"}
             ${lib.optionalString (builtins.pathExists ./reset-password.sh)
               "cp ${./reset-password.sh} $out/share/artex/scripts/reset-password.sh"}
+            ${lib.optionalString (builtins.pathExists ./scripts/artex-set-llm.sh)
+              "cp ${./scripts/artex-set-llm.sh} $out/share/artex/scripts/artex-set-llm.sh"}
             chmod +x $out/share/artex/scripts/*.sh 2>/dev/null || true
             # Optional upstream files: an upstream rename must not break the
             # build here, it should just drop a convenience copy.
@@ -526,6 +528,19 @@
             type = "app";
             program = "${runContainer}/bin/artex-container";
             meta.description = "Run the ARTEX OCI image with Podman or Docker";
+          };
+          # `nix run .#set-llm -- --api-key sk-... --model ...`: set the provider
+          # through ARTEX's own API, authenticating with the bootstrap password.
+          set-llm = {
+            type = "app";
+            program = "${pkgs.writeShellScriptBin "artex-set-llm" ''
+              set -eu
+              : "''${ARTEX_JWT_KEY_DIR:=''${XDG_STATE_HOME:-$HOME/.local/state}/artex/keys}"
+              export ARTEX_JWT_KEY_DIR
+              export PATH=${pkgs.curl}/bin:${pkgs.jq}/bin:$PATH
+              exec ${artex}/share/artex/scripts/artex-set-llm.sh "$@"
+            ''}/bin/artex-set-llm";
+            meta.description = "Set ARTEX's LLM provider and API key through its API";
           };
         };
 

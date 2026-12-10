@@ -10,25 +10,22 @@
 #      migrations on every start) by starting it once and stopping it again;
 #   3. set the single ARTEX login (username is fixed as `ARTEX`) through
 #      scripts/reset-password.sh — the existing, already-audited code path that
-#      hashes with pgcrypto bcrypt and bumps auth.password_version;
+#      hashes with pgcrypto bcrypt and bumps auth.password_version — and keep the
+#      generated password in the key dir so scripts/artex-set-llm.sh can
+#      authenticate without prompting;
 #   4. write config.json with the database, so the next `nix run` just works.
 #
-# It is safe to re-run: an existing cluster is reused, an already-set password is
-# kept unless ARTEX_PASSWORD/ARTEX_PASSWORD_FILE says otherwise, and config.json
-# is only written when there is no database configured yet.
+# That is all it does. Everything else — LLM API keys, profiles, model choice —
+# is set through the authenticated HTTP API, where ARTEX encrypts it at rest and
+# the UI manages it. No credential is read from the environment here.
 #
-# Password sources, in order:
-#   ARTEX_PASSWORD_FILE   file holding the password (sops/age/secret mount)
-#   ARTEX_PASSWORD        the password itself (e.g. from `pass`); argv is avoided
-#   (neither)             a random 24-character password is generated and printed
-#                         once, on stdout, so it ends up in your terminal and not
-#                         in a log file
+# It is safe to re-run: an existing cluster is reused, an already-set password is
+# kept, and config.json is only written when there is no database configured yet.
 #
 # Environment:
 #   ARTEX_DATA_DIR        root of all runtime state (default below)
 #   ARTEX_CONFIG          config.json to write (default: next to it)
 #   ARTEX_PG_PORT         port for the private cluster (default 5433, loopback only)
-#   ARTEX_BOOTSTRAP_FORCE 1 = reset the password even if one is already set
 # =============================================================================
 set -euo pipefail
 
@@ -37,8 +34,17 @@ info() { printf '\033[36m[*]\033[0m %s\n' "$*" >&2; }
 ok() { printf '\033[32m[+]\033[0m %s\n' "$*" >&2; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-reset_script="$here/reset-password.sh"
-[[ -x "$reset_script" ]] || die "reset-password.sh not found next to $0 ($reset_script)"
+# reset-password.sh is upstream's, at the repository root; the Nix package copies
+# it beside this script (share/artex/scripts/). Look in both, so the same file
+# works from a checkout and from the store.
+reset_script=""
+for candidate in "$here/reset-password.sh" "$here/../reset-password.sh" "$here/../../reset-password.sh"; do
+  if [[ -x "$candidate" ]]; then
+    reset_script="$candidate"
+    break
+  fi
+done
+[[ -n "$reset_script" ]] || die "reset-password.sh not found beside $here (looked for ./ and ../)"
 
 data_dir="${ARTEX_DATA_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/artex/data}"
 pgdir="$data_dir/pgdata"
@@ -147,29 +153,33 @@ else
 fi
 
 # ---- 3. Password ------------------------------------------------------------
+# The login is always created here: there is no environment variable holding a
+# password. Whoever reads the bootstrap output owns the account, which is the
+# only credential ARTEX needs before the API is reachable — API keys and every
+# other setting are set through the authenticated API afterwards (see
+# scripts/artex-set-llm.sh), not through the environment.
+password_file="$key_dir/.bootstrap-password"
 have_pw="$(pg psql "$dsn" -tAc "SELECT COALESCE(value,'') FROM settings WHERE key='auth.password_hash'" 2>/dev/null || true)"
 generated=0
 
-if [[ -n "$have_pw" && "${ARTEX_BOOTSTRAP_FORCE:-0}" != "1" && -z "${ARTEX_PASSWORD:-}${ARTEX_PASSWORD_FILE:-}" ]]; then
-  ok "an ARTEX password is already set; leaving it (ARTEX_BOOTSTRAP_FORCE=1 to reset)"
-else
-  if [[ -n "${ARTEX_PASSWORD_FILE:-}" ]]; then
-    [[ -r "$ARTEX_PASSWORD_FILE" ]] || die "ARTEX_PASSWORD_FILE=$ARTEX_PASSWORD_FILE is not readable"
-    # Trailing newline from an editor or `sops -d` is not part of the password.
-    password=$(tr -d '\r\n' <"$ARTEX_PASSWORD_FILE")
-    [[ -n "$password" ]] || die "ARTEX_PASSWORD_FILE=$ARTEX_PASSWORD_FILE is empty"
-  elif [[ -n "${ARTEX_PASSWORD:-}" ]]; then
-    password="$ARTEX_PASSWORD"
+if [[ -n "$have_pw" ]]; then
+  # Re-running bootstrap must not lock the operator out. The password lives in
+  # the database (bcrypt) and nowhere else; a copy kept from the first run is
+  # reused when present, otherwise the existing password is simply left alone.
+  if [[ -r "$password_file" ]]; then
+    ok "an ARTEX password is already set; keeping it"
   else
-    # 24 chars from a 62-symbol alphabet. `head -c` closes the pipe and `tr`
-    # dies of SIGPIPE, which `pipefail` would report as the script's own failure
-    # (exit 141), so this one pipeline runs with pipefail off.
-    set +o pipefail
-    password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
-    set -o pipefail
-    [[ -n "$password" ]] || die "could not generate a password; set ARTEX_PASSWORD_FILE instead"
-    generated=1
+    ok "an ARTEX password is already set; leaving it (reset it with scripts/reset-password.sh)"
   fi
+else
+  # 24 chars from a 62-symbol alphabet. `head -c` closes the pipe and `tr`
+  # dies of SIGPIPE, which `pipefail` would report as the script's own failure
+  # (exit 141), so this one pipeline runs with pipefail off.
+  set +o pipefail
+  password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
+  set -o pipefail
+  [[ -n "$password" ]] || die "could not generate a password"
+  generated=1
 
   info "setting the ARTEX login password through reset-password.sh"
   # reset-password.sh has no environment-variable password on purpose: -p would
@@ -188,16 +198,23 @@ else
   set -o pipefail
   (( pipe_rc == 0 )) || die "reset-password.sh failed (run it by hand with --dsn '$dsn' to see why)"
   ok "password set for username ARTEX"
+fi
 
-  if [[ "$generated" -eq 1 ]]; then
-    echo
-    echo "  ┌────────────────────────────────────────────────────────────┐"
-    echo "  │  ARTEX login: ARTEX                                         │"
-    printf '  │  password:    %-44s │\n' "$password"
-    echo "  │  Shown once. Change it with scripts/reset-password.sh.      │"
-    echo "  └────────────────────────────────────────────────────────────┘"
-    echo
-  fi
+# Keep the password where the launcher and set-llm.sh can pick it up without
+# asking, 0600 inside the already-0700 key dir. It is a convenience copy of a
+# value the database already holds as a bcrypt hash; deleting it only means the
+# password has to be typed once.
+if [[ "$generated" -eq 1 ]]; then
+  umask 0077
+  printf '%s\n' "$password" >"$password_file"
+  echo
+  echo "  ┌────────────────────────────────────────────────────────────┐"
+  echo "  │  ARTEX login: ARTEX                                         │"
+  printf '  │  password:    %-44s │\n' "$password"
+  echo "  │  Saved to:    $password_file"
+  echo "  │  Change it with scripts/reset-password.sh.                  │"
+  echo "  └────────────────────────────────────────────────────────────┘"
+  echo
 fi
 
 # ---- 4. config.json ---------------------------------------------------------
