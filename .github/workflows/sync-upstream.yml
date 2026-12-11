@@ -1,0 +1,299 @@
+name: sync-upstream
+
+# Keeps this fork equal to upstream ARTEX `main` plus our Nix packaging.
+#
+# Result of every run: `tree == upstream/main + overlay/` (flake.nix,
+# flake.lock, nix/, the flake CI workflow, scripts/sync-upstream.sh,
+# scripts/refresh-nix-hashes.sh). Files we
+# do not own are upstream's — no local drift, no merge commits.
+#
+# The branch `nix-overlay` in this repository is the only place our own Nix
+# changes are made. Nothing else in this repo is editable: edit the overlay
+# branch instead, or the change is gone at the next sync.
+#
+# Failing loudly is the point: a sync that cannot fetch upstream, cannot
+# re-apply the overlay, or whose tree does not pass `nix build`/`nix flake
+# check` turns the job red and pushes nothing.
+
+on:
+  schedule:
+    # Daily, at the quiet hour: upstream merges ~50 commits/day but almost
+    # nothing between 04:00 and 07:00 UTC (it works on European evenings), so
+    # 05:23 lands a fresh main before the day starts. A no-op run costs ~2.5 min
+    # (nix + Go toolchain fetch), which is worth ~once a day, not 24 times.
+    #
+    # This schedule is the only automatic trigger. After changing the overlay,
+    # run the workflow by hand (`workflow_dispatch`) if you want it in `main`
+    # before the next 05:23.
+    #
+    # Upstream bumps web/package-lock.json and go.sum on its own schedule. That
+    # used to turn this job red until someone re-derived a hash by hand; now the
+    # "Refresh stale fixed-output hashes" step does it and writes the new values
+    # back to `nix-overlay`. No maintenance, and a stale hash can no longer fail
+    # the sync.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      require_change:
+        description: "Fail unless the sync pushed something (proves the loop, for a manual run)"
+        type: boolean
+        default: false
+  # Deliberately no `push` trigger. `nix-overlay` is this workflow's own input,
+  # so letting a push there start it would mean "whoever can push the overlay
+  # can write main with contents: write". The overlay is folded in on the
+  # schedule, or manually via workflow_dispatch. `main` cannot trigger it
+  # either: the bot's own commits would retrigger the job indefinitely.
+  #
+  # The hash refreshes this workflow writes back to `nix-overlay` rely on that
+  # same rule: they are picked up by the next scheduled run, not instantly.
+  #
+  # There is no `pull_request` trigger anywhere here: pull requests are never
+  # executed. Every run is a run on main with the full write token.
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: BaaRai/ARTEX
+  UPSTREAM_BRANCH: main
+  SYNC_BRANCH: main
+  OVERLAY_BRANCH: nix-overlay
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history, our remote only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SYNC_BRANCH }}
+          fetch-depth: 0
+
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Fetch upstream
+        run: |
+          # https, not ssh: the runner has no deploy key for the upstream repo.
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --prune --no-tags upstream "+refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}" \
+            || { echo "::error::could not fetch ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}"; exit 1; }
+          echo "upstream: $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}") $(git log -1 --format=%s "upstream/${UPSTREAM_BRANCH}")"
+          echo "overlay:  $(git rev-parse --short "origin/${OVERLAY_BRANCH}") $(git log -1 --format=%s "origin/${OVERLAY_BRANCH}")"
+
+      - name: Fetch the overlay branch
+        # Its own step, and before anything that reads it: the checkout leaves
+        # only the ref it was told to check out, so `origin/${OVERLAY_BRANCH}`
+        # does not exist yet and every `git show` of it would fail.
+        run: |
+          git fetch --prune --no-tags origin \
+            "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}" \
+            || { echo "::error::overlay branch ${OVERLAY_BRANCH} missing on origin"; exit 1; }
+
+      - name: Materialise the script from the overlay branch
+        # The sync script is owned by the overlay (that is how it gets updated
+        # without touching main by hand). On a fresh clone main may not have it
+        # yet — or may have an older copy — so always run the overlay's version.
+        # Read via `git show` into the working tree, not `git checkout`: the
+        # latter leaves an untracked `overlay/` directory behind, which the
+        # next step (correctly) treats as an untracked file, not as changes.
+        run: |
+          # Into a temp file first: a failed `git show` must not truncate the
+          # script that a later step would silently run half of.
+          out=$(git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh") ||
+            { echo "::error::could not read overlay/scripts/sync-upstream.sh from ${OVERLAY_BRANCH}"; exit 1; }
+          printf '%s\n' "$out" > scripts/sync-upstream.sh
+          chmod 0755 scripts/sync-upstream.sh
+          scripts/sync-upstream.sh --help >/dev/null
+          echo "running $(git rev-parse --short "origin/${OVERLAY_BRANCH}") of the sync script"
+
+      - name: Check the checkout is clean outside the overlay paths
+        # main is *generated*: the workflow rewrites scripts/sync-upstream.sh
+        # from the overlay before syncing, so that file is expected to differ.
+        # Anything else that differs means a human edited a generated tree, and
+        # a sync would quietly discard it — stop and say so instead.
+        run: |
+          owned='^(flake\.nix|flake\.lock|nix/|\.github/workflows/(sync-upstream|update-flake-lock)\.yml$|scripts/sync-upstream\.sh$)'
+          dirty=$(git status --porcelain --untracked-files=no | awk '{print $2}' | grep -Ev "$owned" || true)
+          if [ -n "$dirty" ]; then
+            echo "::error::these files differ from the last sync and are not ours to change:"
+            printf '%s\n' "$dirty" | sed 's/^/::error::  /' 
+            echo "::error::main is generated from upstream + nix-overlay; change ${OVERLAY_BRANCH} instead."
+            exit 1
+          fi
+
+      - name: Sync (re-apply the overlay on top of upstream)
+        id: sync
+        # --no-verify only skips the script's own nix calls; the steps below run
+        # them explicitly, so the logs separate "sync" from "build".
+        run: |
+          was=$(git rev-parse HEAD)
+          scripts/sync-upstream.sh --no-verify
+          now=$(git rev-parse HEAD)
+          {
+            echo "changed=$([ "$was" = "$now" ] && echo 0 || echo 1)"
+            echo "head=$now"
+            echo "upstream=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$was" = "$now" ]; then
+            echo "already in sync with upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          else
+            git log --oneline -2
+            git diff --name-status "$was" HEAD
+          fi
+
+      - name: Verify the flake evaluates
+        run: nix flake check --no-build -L
+
+      - name: Refresh stale fixed-output hashes
+        id: hashes
+        # Upstream bumps web/package-lock.json and go.sum on its own schedule, so
+        # nix/npm-deps.hash and nix/vendorHash go stale without anyone touching
+        # this fork. Healing them here — on the daily sync, not only on the
+        # monthly flake-lock job — is what keeps the loop self-maintaining: an
+        # upstream dependency bump no longer needs a human to re-derive a hash.
+        run: |
+          set -euo pipefail
+
+          # The script is an overlay-owned file, so a run that lands before the
+          # overlay branch carries it simply skips the refresh instead of failing
+          # a sync that is otherwise fine.
+          if [ ! -x scripts/refresh-nix-hashes.sh ]; then
+            echo "::warning::scripts/refresh-nix-hashes.sh missing from the synced tree; push it to ${OVERLAY_BRANCH} to enable automatic hash refreshes"
+            exit 0
+          fi
+
+          # One pass: the script rebuilds the fixed-output derivations, writes the
+          # `got:` hash over each stale file, and stages it. `--list` afterwards
+          # names "<hash-file>:<overlay-path>" pairs for the push step.
+          scripts/refresh-nix-hashes.sh
+
+          if ! git diff --cached --quiet; then
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+            refreshed=$(scripts/refresh-nix-hashes.sh --list | tr '\n' ' ' || true)
+            echo "refreshed=$refreshed" >> "$GITHUB_OUTPUT"
+            # Fold the new hashes into the commit that will be verified and
+            # pushed. When the sync made a commit (`changed=1`) amend it; when
+            # main was already in sync the hash is the only change, so it gets
+            # its own commit — hence `changed=1` above.
+            if [ "${{ steps.sync.outputs.changed }}" = "1" ]; then
+              git -c user.name="github-actions[bot]" \
+                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -q --amend --no-edit
+            else
+              git -c user.name="github-actions[bot]" \
+                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -qm "nix: refresh fixed-output hashes"
+            fi
+            git show --stat --oneline HEAD | head -20
+          fi
+
+      - name: Verify the tree builds (Go + web)
+        # Catches a stale nix/vendorHash or nix/npm-deps.hash after an upstream
+        # dependency bump. The step above normally heals that first, so reaching
+        # this error means the failure is something else.
+        run: |
+          if ! nix build --no-link -L .#artex .#web 2>&1 | tee /tmp/build.log; then
+            echo "::error::the synced tree does not build — refusing to push it."
+            if grep -qE 'hash mismatch in fixed-output derivation' /tmp/build.log; then
+              echo "::error::a fixed-output hash is still stale after the refresh step:"
+              grep -E "got: *sha256-" /tmp/build.log | sed 's/^ */::error::/'
+              echo "::error::refresh nix/vendorHash and/or nix/npm-deps.hash on the ${OVERLAY_BRANCH} branch."
+            fi
+            exit 1
+          fi
+
+      - name: Push refreshed hashes to the overlay branch
+        # After the build check, never before: a hash is only worth carrying
+        # forward if the tree built with it. Without this the next run starts
+        # from the same stale overlay and repeats the refresh forever. Done on a
+        # worktree of the overlay branch so the synced tree here is left alone.
+        # Each entry is "<hash-file>:<overlay-path>": the new value is read from
+        # the result tree (where the hash lives) and written to the same file on
+        # the overlay branch (where it lives under overlay/).
+        if: steps.hashes.outputs.refreshed != ''
+        env:
+          REFRESHED: ${{ steps.hashes.outputs.refreshed }}
+        run: |
+          set -euo pipefail
+          wt=$(mktemp -d)
+          git fetch --no-tags origin "+refs/heads/${OVERLAY_BRANCH}:refs/remotes/origin/${OVERLAY_BRANCH}"
+          git worktree add --detach "$wt" "origin/${OVERLAY_BRANCH}"
+          for entry in $REFRESHED; do
+            file=${entry%%:*}
+            overlay_file=${entry#*:}
+            if [ ! -f "$GITHUB_WORKSPACE/$file" ]; then
+              echo "::error::refreshed hash $file is missing from the result tree"
+              exit 1
+            fi
+            mkdir -p "$wt/$(dirname "$overlay_file")"
+            cp "$GITHUB_WORKSPACE/$file" "$wt/$overlay_file"
+            echo "$file -> overlay: $overlay_file"
+          done
+          (
+            cd "$wt"
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -qam "overlay: refresh fixed-output hashes for upstream $(git -C "$GITHUB_WORKSPACE" log -1 --format=%s)"
+            git push origin "HEAD:refs/heads/${OVERLAY_BRANCH}" || \
+              echo "::warning::${OVERLAY_BRANCH} moved while this ran; this push still carries the right hash, the next sync retries the overlay update"
+          )
+          git worktree remove --force "$wt"
+
+      - name: Require a real change (manual run)
+        # `inputs.*` is only defined for workflow_dispatch; on a schedule/push
+        # run the expression would be empty, so check the event first. A hash
+        # refresh counts as a change: it is a real commit on main.
+        if: github.event_name == 'workflow_dispatch' && inputs.require_change && steps.sync.outputs.changed == '0' && steps.hashes.outputs.changed != '1'
+        run: |
+          echo "::error::nothing to push: the fork is already at upstream $(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          echo "::error::push a change to ${OVERLAY_BRANCH} first, or re-run without 'require_change'"
+          exit 1
+
+      - name: Push
+        if: steps.sync.outputs.changed == '1' || steps.hashes.outputs.changed == '1'
+        run: |
+          # The result is one commit on *upstream's* tip, so it replaces main
+          # rather than extending it: main's previous sync commit is exactly the
+          # thing being regenerated. A plain push is therefore a non-fast-forward
+          # and is always rejected — `--force-with-lease` is the correct
+          # operation, and the lease keeps it safe (if main moved while this job
+          # ran, the lease fails and we redo the sync instead of clobbering).
+          #
+          # The sync script reports this itself:
+          #   "our history does not contain upstream <sha>: the result replaces
+          #    main with a commit on upstream's tip (push will need --force-with-lease)"
+          if git push --force-with-lease="refs/heads/${SYNC_BRANCH}" origin "HEAD:refs/heads/${SYNC_BRANCH}"; then
+            echo "pushed $(git rev-parse --short HEAD) to ${SYNC_BRANCH}"
+            exit 0
+          fi
+          echo "::warning::push rejected; re-syncing against the current ${SYNC_BRANCH}"
+          git fetch origin "+refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}"
+          git reset --hard "origin/${SYNC_BRANCH}"
+          git show "origin/${OVERLAY_BRANCH}:overlay/scripts/sync-upstream.sh" > scripts/sync-upstream.sh
+          chmod 0755 scripts/sync-upstream.sh
+          if scripts/sync-upstream.sh --dry-run | grep -q 'already in sync'; then
+            echo "already up to date after refetch"
+            exit 0
+          fi
+          scripts/sync-upstream.sh --no-verify
+          # The re-synced tree may be a newer upstream than the one whose hashes
+          # were refreshed above, so heal it again before the rebuild.
+          [ -x scripts/refresh-nix-hashes.sh ] && scripts/refresh-nix-hashes.sh || true
+          git diff --cached --quiet || git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q --amend --no-edit
+          nix build --no-link -L .#artex .#web
+          git push --force-with-lease="refs/heads/${SYNC_BRANCH}" origin "HEAD:refs/heads/${SYNC_BRANCH}" || {
+            echo "::error::push rejected twice — ${SYNC_BRANCH} is being updated concurrently"
+            exit 1
+          }
+          echo "pushed $(git rev-parse --short HEAD) to ${SYNC_BRANCH} after re-sync"

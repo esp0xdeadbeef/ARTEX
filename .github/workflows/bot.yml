@@ -1,12 +1,12 @@
 name: bot
 
+# Fork policy: pull requests are never executed, so no `pull_request:` trigger.
+# Keep this copy in overlay/workflows/ in sync with upstream manually.
 on:
   issues:
     types: [opened]
   issue_comment:
     types: [created]
-  pull_request:
-    types: [opened]
 
 permissions:
   issues: write
@@ -16,8 +16,8 @@ permissions:
 jobs:
   reply:
     # Issue opening is always handled (the maintainer gets silent labeling,
-    # visitors get the full triage). Comments and PRs serve visitors only:
-    # never react to the maintainer, to bots, or to itself.
+    # visitors get the full triage). Comments serve visitors only: never react
+    # to the maintainer, to bots, or to itself.
     if: >
       github.event_name == 'issues' ||
       (github.actor != 'BaaRai' &&
