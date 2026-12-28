@@ -4,9 +4,21 @@ name: ci
 # kept in overlay/workflows/ precisely so the sync cannot re-import upstream's
 # `pull_request:` trigger; if upstream changes its CI, copy it here and strip
 # the trigger again rather than letting the fork run unreviewed code.
+#
+# sync-upstream dispatches this workflow explicitly after it pushes main:
+# pushes made with its GITHUB_TOKEN do not trigger `push` workflows (the
+# documented exception is workflow_dispatch). The sync job must keep its write
+# token; CI runs separately with read-only contents.
+#
+# Runner: hosted ubuntu-latest for now; move runs-on to the new k3s runner once
+# that cluster is available.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   # No path filtering: that existed to pick jobs for a pull request diff, and

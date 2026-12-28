@@ -52,6 +52,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: sync-upstream
@@ -297,3 +298,14 @@ jobs:
             exit 1
           }
           echo "pushed $(git rev-parse --short HEAD) to ${SYNC_BRANCH} after re-sync"
+
+      - name: Trigger CI on synced main
+        # A push made with GITHUB_TOKEN does not start the `push` workflow, so
+        # main would land unchecked. workflow_dispatch is the documented
+        # exception; dispatch the separate read-only CI workflow after the push.
+        if: steps.sync.outputs.changed == '1' || steps.hashes.outputs.changed == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${SYNC_BRANCH}"
