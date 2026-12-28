@@ -5,13 +5,20 @@
 # The result of every successful run is deterministic and linear:
 #
 #     commit  <- one commit on top of upstream/main
-#     tree    = upstream/main tree + the overlay branch's files, and nothing else
+#     tree    = upstream/main tree without upstream's workflow files,
+#               + the overlay branch's files, and nothing else
 #
 # Nothing is merged heuristically. Files we do not own are upstream's, full
 # stop — local drift outside the overlay paths is discarded instead of hiding
 # an already-diverged fork. The branch `nix-overlay` is the only place changes
 # of ours are made (flake.nix, flake.lock, nix/, the flake CI workflows, this
 # script). This script only reads that branch; it never commits to it.
+#
+# Upstream's `.github/workflows/*` files are deliberately never imported: the
+# fork ships reviewed copies in the overlay (no `pull_request` triggers), and
+# GITHUB_TOKEN cannot push workflow files (GitHub rejects any such push with
+# "without `workflows` permission"). Importing a new upstream workflow would
+# therefore fail every sync.
 #
 # It never fails silently. These exit non-zero with the tree left untouched:
 #   * upstream cannot be fetched / has no `main`
@@ -200,6 +207,12 @@ fi
 GIT_INDEX_FILE="$tmp/index"
 export GIT_INDEX_FILE
 git read-tree "$upstream_sha"
+# Drop upstream's workflow files before applying the overlay: only the reviewed
+# copies in overlay/workflows/ belong in the fork, and GITHUB_TOKEN cannot push
+# workflow changes anyway.
+while IFS= read -r workflow; do
+  git update-index --force-remove -- "$workflow"
+done < <(git ls-tree -r --name-only "$upstream_sha" -- .github/workflows)
 for mapping in "${overlay_paths[@]}"; do
   src_path=${mapping%%:*}
   dst_path=${mapping#*:}
@@ -224,6 +237,13 @@ done
 new_tree=$(git write-tree)
 unset GIT_INDEX_FILE
 
+# Self-check: every workflow in the result tree must come from the overlay.
+unexpected_workflows=$(git ls-tree -r --name-only "$new_tree" -- .github/workflows |
+  grep -Fvx -f <(printf '%s\n' "${overlay_paths[@]#*:}") || true)
+[ -z "$unexpected_workflows" ] ||
+  die "internal error: result tree contains unowned workflow files:
+$unexpected_workflows"
+
 changed_paths=$(git diff-tree -r --name-status "$upstream_sha" "$new_tree")
 old_paths=""
 [ -n "$head_before" ] && old_paths=$(git diff-tree -r --name-status "$head_before" "$new_tree")
@@ -236,13 +256,13 @@ drift_note=""
 if [ -n "$old_paths" ]; then
   # Files that differ from the intended result: either our tree is stale
   # (upstream moved, or an overlay file was edited in the wrong place).
-  drift_note=$(printf '%s\n' "$old_paths" | sed 's/^/      /' | head -40)
+  drift_note=$(printf '%s\n' "$old_paths" | sed 's/^/      /' | awk 'NR<=40')
 fi
 
 if [ "$dry_run" -eq 1 ]; then
   if [ "$drifted" -eq 1 ]; then
     ok "drift from upstream ${upstream_sha:0:12} ($(git log -1 --format=%s "$upstream_sha")):"
-    printf '%s\n' "$changed_paths" | sed 's/^/      /' | head -40
+    printf '%s\n' "$changed_paths" | sed 's/^/      /' | awk 'NR<=40'
   elif [ -n "$old_paths" ]; then
     ok "upstream in sync; ours differs from the computed tree:"
     printf '%s\n' "$drift_note"
@@ -263,7 +283,7 @@ if ! git merge-base --is-ancestor "$upstream_sha" "$head_before" 2>/dev/null; th
   ahead=$(git log --format=%s "$upstream_sha..$head_before" 2>/dev/null | grep -cv '^sync: ' || true)
   if [ "${ahead:-0}" != "0" ]; then
     warn "dropping $ahead local commit(s) not on upstream — the fork follows upstream:"
-    git log --oneline "$upstream_sha..$head_before" | head -10 | sed 's/^/      /' >&2
+    git log --oneline "$upstream_sha..$head_before" | awk 'NR<=10' | sed 's/^/      /' >&2
     warn "changes worth keeping belong in the '$overlay_branch' overlay (owned paths:"
     printf '      %s\n' "${overlay_paths[@]#*:}" >&2
     warn "see nix/README.md)"

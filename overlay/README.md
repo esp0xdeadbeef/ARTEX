@@ -12,4 +12,7 @@ upstream's tree to produce `main`.
 
 The mapping is `overlay_paths` in `overlay/scripts/sync-upstream.sh`. A file
 here that no mapping places in the tree makes the sync fail (loudly) instead of
-being dropped. See `overlay/nix/README.md` → "This fork" for the workflow.
+being dropped. Upstream's `.github/workflows/*` files are never imported: only
+the reviewed overlay copies land in `main` (GITHUB_TOKEN cannot push workflow
+changes, and the fork strips `pull_request` triggers). See
+`overlay/nix/README.md` → "This fork" for the workflow.

@@ -352,9 +352,11 @@ drifting from it:
 upstream keeps) and on demand — nothing else triggers it. It does:
 
 1. fetch `BaaRai/ARTEX@main` and this repo's `nix-overlay`;
-2. build `tree = upstream tree + overlay/` — a single commit on top of the
-   previous `main`, no merge, no cherry-pick, no heuristics (unchanged overlay →
-   no commit, so the push stays a fast-forward);
+2. build `tree = upstream tree (minus upstream workflow files) + overlay/` — a
+   single commit on top of the previous `main`, no merge, no cherry-pick, no
+   heuristics (unchanged overlay → no commit, so the push stays a fast-forward).
+   Upstream workflows are excluded because the fork only ships reviewed copies
+   and `GITHUB_TOKEN` cannot push workflow files;
 3. run `nix flake check` and `nix build .#artex .#web`;
 4. push that commit to `main` — **only** if 2 and 3 succeeded.
 
